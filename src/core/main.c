@@ -6,6 +6,9 @@
 #include "save.h"
 #include "gd_assets.h"
 #include <stdlib.h>
+#if defined(DUAL_SCREEN)
+#include <string.h>
+#endif
 
 // Game version string, normally baked in by the Makefile (-DGAME_VERSION).
 #ifndef GAME_VERSION
@@ -267,12 +270,17 @@ static void draw_track_detail_sub(const uint8_t* mrg, int league, int track) {
 }
 
 // Cached gameplay minimap. The track outline is static for a run, so it's traced
-// once into g_mm_clean (rebuilt only when the track changes) and the per-frame
-// work is just: copy the clean minimap back, drop the position marker, present.
-// This keeps the bottom screen cheap enough to hold 60 fps during play.
-static color_t g_mm_clean[SCREEN_WIDTH * SCREEN_HEIGHT] EWRAM_BSS;
+// once into g_mm_clean (rebuilt only when the track changes) and presented once.
+// After that only the position dot moves: each frame restores the few pixels
+// under the old dot from g_mm_clean, stamps the new one, and presents just those
+// two small rectangles — instead of copying (and on the 3DS, converting and
+// rotating) the whole bottom screen to move a 7x7 dot.
+static color_t g_mm_clean[SCREEN_WIDTH * SCREEN_HEIGHT] EWRAM_BSS __attribute__((aligned(16)));
 static const uint8_t* g_mm_track;        // track g_mm_clean was built for
 static TrackPreviewXform g_mm_xf;        // fit transform for the marker
+static int g_mm_live;                    // bottom screen shows g_mm_clean + the dot at (g_mm_dx, g_mm_dy)
+static int g_mm_dx, g_mm_dy;
+#define MM_DOT_R 3                       // outer (halo) radius of the position dot
 
 static void build_minimap_cache(const uint8_t* cur_track) {
     gfx_clear(COLOR(31, 31, 31));
@@ -284,20 +292,64 @@ static void build_minimap_cache(const uint8_t* cur_track) {
     // run); g_mm_xf is kept so the live bike dot can be placed each frame.
     draw_track_preview_flags(cur_track, bx, by, bw, bh, COLOR(0, 18, 0), &g_mm_xf);
 
-    for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) g_mm_clean[i] = g_subbuf[i];
+    memcpy(g_mm_clean, g_subbuf, sizeof(g_mm_clean));
     g_mm_track = cur_track;
 }
 
+// Stamp the bike's position dot into the sub canvas at (mx, my).
+static void minimap_stamp_dot(int mx, int my) {
+    fill_circle(mx, my, MM_DOT_R, COLOR(0, 0, 0));       // dark halo
+    fill_circle(mx, my, MM_DOT_R - 1, COLOR(31, 0, 0));  // red position dot
+}
+
+// Copy the clean minimap back over the dot centred at (mx, my).
+static void minimap_erase_dot(int mx, int my) {
+    for (int y = my - MM_DOT_R; y <= my + MM_DOT_R; y++) {
+        if ((unsigned)y >= SCREEN_HEIGHT) continue;
+        for (int x = mx - MM_DOT_R; x <= mx + MM_DOT_R; x++)
+            if ((unsigned)x < SCREEN_WIDTH) g_subbuf[y * SCREEN_WIDTH + x] = g_mm_clean[y * SCREEN_WIDTH + x];
+    }
+}
+
+// Gameplay bottom screen. The first frame on a track (or after the bottom screen
+// showed something else) builds/restores the full minimap and presents it whole;
+// every later frame only moves the dot. Called with the sub canvas active.
 static void draw_minimap_sub(const uint8_t* cur_track) {
-    if (!cur_track) { gfx_clear(COLOR(31, 31, 31)); return; }
-    if (cur_track != g_mm_track) build_minimap_cache(cur_track);
-    // Restore the clean minimap, then stamp the bike's current position.
-    for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) g_subbuf[i] = g_mm_clean[i];
+    if (!cur_track) {
+        gfx_clear(COLOR(31, 31, 31));
+        g_mm_live = 0;
+        gfx_target_main();
+        present_sub_frame();
+        return;
+    }
     int mx, my;
     track_preview_map(&g_mm_xf, get_pixel_coord(player_bike.nodes[1].x),
                       get_pixel_coord(player_bike.nodes[1].y), &mx, &my);
-    fill_circle(mx, my, 3, COLOR(0, 0, 0));     // dark halo
-    fill_circle(mx, my, 2, COLOR(31, 0, 0));    // red position dot
+    if (!g_mm_live || cur_track != g_mm_track) {
+        if (cur_track != g_mm_track) {
+            build_minimap_cache(cur_track);
+            // The transform may have changed with the track: re-place the dot.
+            track_preview_map(&g_mm_xf, get_pixel_coord(player_bike.nodes[1].x),
+                              get_pixel_coord(player_bike.nodes[1].y), &mx, &my);
+        } else {
+            memcpy(g_subbuf, g_mm_clean, sizeof(g_mm_clean));
+        }
+        minimap_stamp_dot(mx, my);
+        gfx_target_main();
+        present_sub_frame();
+        g_mm_live = 1;
+    } else if (mx != g_mm_dx || my != g_mm_dy) {
+        minimap_erase_dot(g_mm_dx, g_mm_dy);
+        minimap_stamp_dot(mx, my);
+        gfx_target_main();
+        const int d = 2 * MM_DOT_R + 1;
+        present_sub_rect(g_mm_dx - MM_DOT_R, g_mm_dy - MM_DOT_R, d, d);
+        present_sub_rect(mx - MM_DOT_R, my - MM_DOT_R, d, d);
+    } else {
+        gfx_target_main();   // dot didn't move: nothing to present
+    }
+    g_mm_dx = mx;
+    g_mm_dy = my;
 }
 
 // Compose the bottom (sub) screen for the current state, then present it. White
@@ -309,10 +361,13 @@ static void draw_minimap_sub(const uint8_t* cur_track) {
 static void draw_sub_screen(enum State state, const uint8_t* mrg, const uint8_t* cur_track,
                             int level_idx, int track_idx, int chk_phase, int blink) {
     gfx_target_sub();
+    if (state == STATE_GAME || state == STATE_DEAD || state == STATE_FINISHED) {
+        draw_minimap_sub(cur_track);   // presents (incrementally) itself
+        return;
+    }
+    g_mm_live = 0;   // the full-screen present below replaces the minimap
     if (state == STATE_INTRO) {
         gfx_clear(COLOR(0, 0, 0));
-    } else if (state == STATE_GAME || state == STATE_DEAD || state == STATE_FINISHED) {
-        draw_minimap_sub(cur_track);
     } else {
         gfx_clear(COLOR(31, 31, 31));
         if (state == STATE_SPLASH || state == STATE_MENU_HARDNESS) {
@@ -651,19 +706,7 @@ int main() {
                 if (track_idx > 0) track_idx--;
             }
             if (keys_repeat & KEY_DOWN) {
-                int count = 0;
-                const uint8_t* p = mrg;
-                for (int l = 0; l <= level_idx; l++) {
-                    count = read_be32(p);
-                    if (l < level_idx) {
-                        p += 4;
-                        for (int t = 0; t < count; t++) {
-                            p += 4;
-                            while (*p++) ;
-                        }
-                    }
-                }
-                if (track_idx < count - 1) track_idx++;
+                if (track_idx < level_track_count(mrg, level_idx) - 1) track_idx++;
             }
             if (keys_pressed & (KEY_START | KEY_A)) {
               if (track_unlocked(mrg, level_idx, track_idx)) {
@@ -995,21 +1038,12 @@ int main() {
 #endif
 
                 int base = global_track_index(mrg, level_idx, 0);  // first track of league
-                const uint8_t* p = mrg;
-                for (int l = 0; l < level_idx; l++) {
-                    uint32_t count = read_be32(p);
-                    p += 4;
-                    for (int t = 0; t < (int)count; t++) {
-                        p += 4;
-                        while (*p++) ;
-                    }
-                }
-                uint32_t count = read_be32(p);
-                const uint8_t* track_info = p + 4;
+                int count = level_track_count(mrg, level_idx);
+                const uint8_t* track_info = level_track_info(mrg, level_idx);
 #if !defined(DUAL_SCREEN)
                 const char* sel_name = "";   // captured for the detail pane
 #endif
-                for (int t = 0; t < (int)count; t++) {
+                for (int t = 0; t < count; t++) {
                     track_info += 4;
                     const char* name = (const char*)track_info;
 #if !defined(DUAL_SCREEN)
@@ -1097,18 +1131,25 @@ int main() {
         // Wait for VBlank, then DMA the finished frame to VRAM — the copy
         // outruns the scan beam, so nothing tears. Skip the copy when we did
         // not redraw: VRAM already holds the last presented frame.
+        //
+        // The 3DS is the exception: its top screen is double-buffered, so the
+        // presents write the hidden buffers and platform_vsync then swaps them in
+        // at the next VBlank (flush + swap + wait, the libctru order). Presenting
+        // after the wait there would show every frame one frame late.
+#if !defined(PLATFORM_3DS)
         platform_vsync();
+#endif
         if (redraw && !top_presented) present_frame();
 #if defined(DUAL_SCREEN)
         // Compose and present the bottom screen from the same redraw decision as
-        // the top, so it stays in step (and idle screens stay cheap).
-        // The minimap doesn't need 60 Hz; refresh the bottom screen every 3rd
-        // gameplay frame so the CPU budget stays with the playfield. Menus and
-        // the finish screen present on their (already gated) redraws.
-        int sub_throttled = (state == STATE_GAME || state == STATE_DEAD) && (frame % 3 != 0);
-        if (redraw && !sub_throttled)
+        // the top, so it stays in step (and idle screens stay cheap). During play
+        // this only moves the minimap dot, so it runs every frame.
+        if (redraw)
             draw_sub_screen(state, mrg, cur_track, level_idx, track_idx,
                             clock_ticks / CHECKER_TICKS, blink);
+#endif
+#if defined(PLATFORM_3DS)
+        platform_vsync();
 #endif
 
         // Bring the freshly drawn screen up from black. The blocking fades ate

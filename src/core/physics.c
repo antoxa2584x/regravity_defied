@@ -20,7 +20,50 @@
 #define MAXP 160
 
 #define mulF(a, b) ((int)(((int64_t)(a) * (int64_t)(b)) >> 16))
-#define divF(a, b) ((int)((((int64_t)(a)) << 32) / (int64_t)(b) >> 16))
+
+// F16 divide. The reference is ((int64)a << 32) / b >> 16: a 64-by-64-bit
+// software division (__aeabi_ldivmod / __divdi3) on every target, called dozens
+// of times per solver substep — the single most expensive operation in the game.
+// Both implementations below return exactly that value (bit-identical physics):
+//  * NDS: the ARM9 hardware divider in 64/32 mode computes the same truncated
+//    64-bit quotient directly.
+//  * Elsewhere: one 32/32 division plus 16 restoring steps (all 32-bit). For
+//    q = trunc(a*2^32 / b) the reference returns floor(q / 2^16), i.e. Q1 =
+//    floor(|a|*2^16 / |b|) for a non-negative quotient, and -(Q1 + 1) for a
+//    negative one whose truncated quotient has non-zero low 16 bits — which holds
+//    exactly when the remainder R1 satisfies R1*2^16 >= |b|. Callers never pass
+//    b == 0 (each guards its divisor).
+#if defined(PLATFORM_NDS)
+#define DIV_CNT   (*(volatile uint16_t*)0x04000280)
+#define DIV_NUMER (*(volatile int64_t*)0x04000290)
+#define DIV_DENOM (*(volatile int32_t*)0x04000298)
+#define DIV_RES   (*(volatile int64_t*)0x040002A0)
+static inline int divF(int a, int b) {
+    DIV_CNT = 1;                       // 64/32 mode
+    DIV_NUMER = (int64_t)a << 32;
+    DIV_DENOM = b;
+    while (DIV_CNT & 0x8000) {}        // busy (~34 cycles)
+    return (int)(DIV_RES >> 16);
+}
+#else
+IWRAM_FN static int divF(int a, int b) {
+    uint32_t ua = a < 0 ? 0u - (uint32_t)a : (uint32_t)a;
+    uint32_t ub = b < 0 ? 0u - (uint32_t)b : (uint32_t)b;
+    uint32_t q = ua / ub, r = ua % ub;
+    // Bring in 16 more quotient bits. r < ub <= 2^31, so r << 1 never overflows;
+    // q wraps mod 2^32 exactly like the reference's final (int) cast.
+    for (int i = 0; i < 16; i++) {
+        r <<= 1;
+        q <<= 1;
+        if (r >= ub) { r -= ub; q |= 1; }
+    }
+    if ((a ^ b) < 0) {
+        if (r >= ((ub + 0xFFFFu) >> 16)) q++;   // R1*2^16 >= |b| (r == 0 never qualifies)
+        q = 0u - q;
+    }
+    return (int)q;
+}
+#endif
 
 // ---- moto state -----------------------------------------------------------
 
@@ -42,8 +85,8 @@ typedef struct {
 
 static const int const175_1_half[3] = { 114688, 65536, 32768 };
 
-static Node     nodes[6];     // field_29
-static MotoPart springs[10];  // field_30 (x=stiffness, y=rest, angle=damping)
+static Node     nodes[6] FAST_BSS;     // field_29
+static MotoPart springs[10] FAST_BSS;  // field_30 (x=stiffness, y=rest, angle=damping)
 
 static int index01 = 0, index10 = 1;
 
@@ -85,9 +128,9 @@ static int isInputAcceleration, isInputBreak, isInputBack, isInputForward;
 
 // ---- level (track) collision model ----------------------------------------
 
-static int lvl_px[MAXP], lvl_py[MAXP];     // pointPositions (1x internal)
+static int lvl_px[MAXP] FAST_BSS, lvl_py[MAXP] FAST_BSS;  // pointPositions (1x internal)
 static int lvl_count;
-static int lvl_nx[MAXP], lvl_ny[MAXP];     // field_121 segment normals (F16)
+static int lvl_nx[MAXP] FAST_BSS, lvl_ny[MAXP] FAST_BSS;  // field_121 segment normals (F16)
 static int lvl_startPosX, lvl_startPosY, lvl_finishPosX, lvl_finishPosY;
 static int startFlagPoint, finishFlagPoint;
 
@@ -98,7 +141,7 @@ static int field_133, field_134, field_135, field_136; // nearest-segment window
 static int field_137, field_138;           // collision normal out
 static int isEnabledPerspective = 1;
 
-IWRAM_FN static int smth_max_abs(int x, int y) {
+static inline int smth_max_abs(int x, int y) {
     int ax = x < 0 ? -x : x;
     int ay = y < 0 ? -y : y;
     int mx, mn;
@@ -751,7 +794,7 @@ IWRAM_FN void update_physics(Bike* b, const uint8_t* track_data, uint16_t keys) 
 #define PI_F16        205887   // pi * 65536
 #define QTR_PI_F16    51472    // pi/4 * 65536
 #define THREE_QTR_F16 154415   // 3pi/4 * 65536
-static int atan2_f16(int y, int x) {
+static inline int atan2_f16(int y, int x) {
     if (x == 0 && y == 0) return 0;
     int aby = (y < 0) ? -y : y;
     if (aby == 0) aby = 1;
@@ -770,12 +813,14 @@ static int atan2_f16(int y, int x) {
 
 // Port of GameCanvas::calcSpriteNo: fold angle into [0,span), optionally
 // mirror, then map to one of `frames` rotation tiles.
-static int calc_sprite_no(int angleF16, int off, int span, int frames, int mirror) {
+static inline int calc_sprite_no(int angleF16, int off, int span, int frames, int mirror) {
     angleF16 += off;
     while (angleF16 < 0) angleF16 += span;
     while (angleF16 >= span) angleF16 -= span;
     if (mirror) angleF16 = span - angleF16;
-    int f = (int)((int64_t)angleF16 * frames / span);
+    // angle is in [0, span] (span <= 2pi F16 = 411774) and frames <= 32, so the
+    // product fits 32 bits: a 32-bit divide instead of a 64-bit one, same result.
+    int f = angleF16 * frames / span;
     if (f >= frames) f = frames - 1;
     if (f < 0) f = 0;
     return f;
@@ -802,7 +847,7 @@ static const int rider_pose_fwd[8][2] = {      // arr3: full forward lean (field
 // Draw one rider limb: placed at the tF16 interpolation point between (x1,y1) and
 // (x2,y2) (node units), oriented by the segment angle. 16 frames span [0,pi),
 // 6 columns per sheet row — matches reference GameCanvas.renderBodyPart.
-static void draw_body_part(int x1, int y1, int x2, int y2,
+IWRAM_FN static void draw_body_part(int x1, int y1, int x2, int y2,
                            const color_t* sheet, int sheet_w, int fw, int fh,
                            int tF16, int ox, int oy) {
     int mx = x1 + mulF(x2 - x1, tF16);
@@ -848,7 +893,7 @@ static int shadow_track_y(const TrackGeom* g, int i, int x) {
     return g->py[i] + (int)((int64_t)(g->py[i + 1] - g->py[i]) * (x - g->px[i]) / dx);
 }
 
-void draw_bike_shadow(Bike* b, int ox, int oy) {
+IWRAM_FN void draw_bike_shadow(Bike* b, int ox, int oy) {
     const TrackGeom* g = physics_get_track_geom();
     if (g->count < 2) return;
 
@@ -899,7 +944,7 @@ void draw_bike_shadow(Bike* b, int ox, int oy) {
 }
 #endif  // BIKE_SHADOW
 
-void draw_bike(Bike* b, int ox, int oy) {
+IWRAM_FN void draw_bike(Bike* b, int ox, int oy) {
     int nx[6], ny[6], px[6], py[6];
     for (int i = 0; i < 6; i++) {
         nx[i] = b->nodes[i].x;

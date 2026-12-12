@@ -62,6 +62,10 @@ void gfx_target_main(void);
 void gfx_target_sub(void);
 void gfx_clear(color_t color);
 void present_sub_frame(void);
+// Present only the (x,y,w,h) rectangle of g_subbuf to the bottom screen, for
+// small incremental changes (the gameplay minimap's moving position dot). The
+// rest of the bottom screen must already show the current g_subbuf contents.
+void present_sub_rect(int x, int y, int w, int h);
 #endif
 
 #endif // GRAPHICS_H

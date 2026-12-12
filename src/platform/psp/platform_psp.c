@@ -1,6 +1,7 @@
 #include <pspkernel.h>
 #include <pspdisplay.h>
 #include <pspctrl.h>
+#include <psppower.h>
 #include "platform.h"
 
 // Sony PlayStation Portable implementation of the platform interface (see
@@ -49,6 +50,11 @@ static void setup_exit_callback(void) {
 
 void platform_init(void) {
     setup_exit_callback();
+
+    // Run the Allegrex at its full 333 MHz (bus 166 MHz) instead of the 222 MHz
+    // the PSP starts homebrew at: the software rasteriser and physics are
+    // CPU-bound, and the 480x272 frame is 3.4x the GBA's pixel count.
+    scePowerSetClockFrequency(333, 333, 166);
 
     // Bring up the display (Graphics Engine + 480x272 buffer), cleared once
     // (see graphics_psp.c).

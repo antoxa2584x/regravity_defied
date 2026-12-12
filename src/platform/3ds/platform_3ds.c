@@ -10,9 +10,8 @@
 // in-game minimap, bike shadow) and additionally drives the autostereoscopic top
 // screen for a layered 3D effect (see render_gameplay in main.c).
 
-// Implemented in graphics_3ds.c. gfx3ds_clear_black fills both top framebuffers
-// (incl. the centred playfield's side bars) and the bottom one with black once;
-// gfx3ds_finalize flushes + swaps the framebuffers to the LCD each frame.
+// Implemented in graphics_3ds.c. gfx3ds_clear_black fills every framebuffer
+// with black once; gfx3ds_finalize swaps a freshly presented top buffer in.
 void gfx3ds_clear_black(void);
 void gfx3ds_finalize(void);
 
@@ -21,7 +20,10 @@ void gfx3ds_finalize(void);
 static int g_slider_q8;
 
 void platform_init(void) {
-    gfxInitDefault();
+    // RGB565 framebuffers rather than the default 24-bit BGR8: 2 bytes/pixel, so
+    // present converts with a few shifts and stores two pixels per word, and the
+    // CPU moves a third less memory per frame.
+    gfxInit(GSP_RGB565_OES, GSP_RGB565_OES, false);
     // On a New 3DS, run the ARM11 at its full 804 MHz (and enable the L2 cache)
     // instead of the 268 MHz Old-3DS-compatible default — the software present and
     // per-eye render are CPU-bound, so this is most of the headroom for 60 fps.
@@ -32,15 +34,15 @@ void platform_init(void) {
     // applied per layer in render_gameplay separates them into depth.
     gfxSet3D(true);
 
-    // Keep the default 24-bit BGR8 framebuffer format (present converts BGR555 ->
-    // BGR8). Single buffering mirrors the GBA/NDS model: draw straight into the
-    // displayed framebuffer, then gfx3ds_finalize() (flush + swap) pushes it to
-    // the LCD once per frame from platform_vsync — no page flip to track here.
-    gfxSetDoubleBuffering(GFX_TOP, false);
+    // Top screen double-buffered: present writes the hidden buffer and
+    // platform_vsync swaps it in at VBlank, so the CPU never writes a buffer the
+    // LCD is scanning out (no tearing). The bottom screen stays single-buffered:
+    // it is mostly static, and the gameplay minimap updates it in place in small
+    // rectangles, which a buffer flip would lose.
+    gfxSetDoubleBuffering(GFX_TOP, true);
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
 
-    // Clear once so the top-screen side bars (the 320-wide playfield centred on
-    // the 400-wide LCD) and any unwritten pixels start black instead of garbage.
+    // Clear once so any unwritten pixels start black instead of garbage.
     gfx3ds_clear_black();
 
     // Tear down graphics on exit (when the HOME menu asks us to quit, see
@@ -75,8 +77,9 @@ uint16_t platform_timer(void) {
 }
 
 void platform_vsync(void) {
-    // Push the frame drawn since the last vsync to the LCD, then wait for the next
-    // vertical blank to pace the loop (flush+swap then vblank, the libctru idiom).
+    // Called at the END of the frame on the 3DS (after the presents, see main.c):
+    // swap the freshly written top buffer in, then wait for the vertical blank
+    // that displays it, pacing the loop (swap then vblank, the libctru idiom).
     gfx3ds_finalize();
     gspWaitForVBlank();
     // Service the applet loop (HOME menu, sleep, power). When the user closes the

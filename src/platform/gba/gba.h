@@ -14,6 +14,15 @@
 #define REG_VCOUNT   (*(volatile uint16_t*)0x04000006)
 #define REG_KEYINPUT (*(volatile uint16_t*)0x04000130)
 #define REG_WAITCNT  (*(volatile uint16_t*)0x04000204)
+#define REG_DISPSTAT (*(volatile uint16_t*)0x04000004)
+#define DISPSTAT_VBLANK_IRQ 0x0008
+
+// Interrupts: only VBlank is used, to let vsync() halt the CPU (see below).
+#define REG_IE  (*(volatile uint16_t*)0x04000200)
+#define REG_IME (*(volatile uint16_t*)0x04000208)
+#define IRQ_VBLANK 0x0001
+// The BIOS IRQ dispatcher jumps through this IWRAM word (set in platform_init).
+#define REG_IRQ_HANDLER (*(void (**)(void))0x03007FFC)
 #ifndef VRAM
 #define VRAM 0x06000000
 #endif
@@ -66,12 +75,20 @@
 #define BLD_BG2     0x0004   // BG2 (the MODE3 bitmap) is the 1st-target layer
 #define BLD_DARKEN  0x00C0   // brightness-decrease mode (fade toward black)
 
-// Wait for vblank START so rendering begins at scanline 160 (not scanline 0).
-// Old code waited for vblank END, causing all drawing to happen during active
-// display — the source of flickering.
+// Wait for the next vblank START so rendering begins at scanline 160 (not
+// scanline 0). BIOS VBlankIntrWait halts the CPU until the VBlank interrupt
+// (enabled in platform_init, acknowledged by irq_handler in crt0.s) instead of
+// spinning on VCOUNT, so idle time costs no power. Like the old polling loop it
+// always waits for a fresh vblank, even when called inside one.
 static inline void vsync(void) {
-    while (REG_VCOUNT >= 160);  // if already in vblank, wait for active display
-    while (REG_VCOUNT < 160);   // wait for next vblank start
+#if defined(HOST_BUILD)
+    while (REG_VCOUNT >= 160);
+    while (REG_VCOUNT < 160);
+#elif defined(__thumb__)
+    __asm__ volatile("swi 0x05" ::: "r0", "r1", "r2", "r3", "memory");
+#else
+    __asm__ volatile("swi 0x050000" ::: "r0", "r1", "r2", "r3", "memory");
+#endif
 }
 
 #endif // GBA_H

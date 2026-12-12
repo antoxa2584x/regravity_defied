@@ -48,4 +48,10 @@ SECTIONS {
     __iwram_code_load = LOADADDR(.iwram.text);
     __iwram_code_start_sym = ADDR(.iwram.text);
     __iwram_code_end_sym = ADDR(.iwram.text) + SIZEOF(.iwram.text);
+
+    /* .data + .bss + .iwram.text share IWRAM with the stacks, which grow down
+       from 0x03007F00 (System) / 0x03007FA0 (IRQ). Fail the link instead of
+       letting the hot code silently overlap the stack: keep >= 4 KB for it. */
+    ASSERT(__iwram_code_end_sym <= 0x03006F00,
+           "IWRAM overflow: .data + .bss + .iwram.text leave less than 4 KB of stack")
 }

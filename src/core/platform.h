@@ -64,9 +64,16 @@
 #endif
 
 // Color: 15-bit BGR, 5 bits per channel — the format shared by the GBA Mode 3
-// bitmap and the NDS LCDC framebuffer. Bit 15 is unused here; the NDS present
-// path sets it (on DS it is the per-pixel "opaque" bit).
-#define COLOR(r, g, b) ((r) | ((g) << 5) | ((b) << 10))
+// bitmap and the NDS LCDC framebuffer. On the NDS every colour carries bit 15 (the DS per-pixel "opaque" flag) from
+// the start, so the back buffers are already in display format and the present
+// is a straight word copy instead of an OR over every pixel. Elsewhere bit 15 is
+// ignored by the display path, so it stays 0.
+#if defined(PLATFORM_NDS)
+#define COLOR_OPAQUE 0x8000
+#else
+#define COLOR_OPAQUE 0
+#endif
+#define COLOR(r, g, b) ((r) | ((g) << 5) | ((b) << 10) | COLOR_OPAQUE)
 
 typedef uint16_t color_t;
 
@@ -96,17 +103,24 @@ static inline uint16_t read_be16(const uint8_t* p) {
 }
 
 // --- Per-target code/data placement and wall-clock rate --------------------
-// IWRAM_FN marks the hot rasteriser/physics functions; EWRAM_BSS marks the
-// large frame back buffer. On the GBA these map to the fast on-chip RAM banks;
-// on the NDS the ARM9 caches make plain main RAM fast enough, so both are no-ops
-// (the GBA .iwram.text/.ewram sections don't exist in the DS linker script).
+// IWRAM_FN marks the hot rasteriser/physics entry points; EWRAM_BSS marks the
+// large frame back buffers; FAST_BSS marks the small, hot physics state. On the
+// GBA these map to the fast on-chip RAM banks (FAST_BSS is a no-op there: .bss
+// already lives in IWRAM). On the NDS IWRAM_FN puts the hot code in ITCM (ARM
+// mode, zero wait states) and FAST_BSS puts the physics state in DTCM, so the
+// solver never contends with the framebuffer for the ARM9's small caches.
+// IWRAM_FN is noinline on purpose: a hot loop inlined into a slow-memory caller
+// would run from there. Small helpers are static inline instead, so they inline
+// into their (fast-memory) callers.
 #if defined(HOST_BUILD)
   #define IWRAM_FN
   #define EWRAM_BSS
+  #define FAST_BSS
   #define CLOCK_HZ 16384
 #elif defined(PLATFORM_3DS)
   #define IWRAM_FN
   #define EWRAM_BSS
+  #define FAST_BSS
   // The RTC millisecond clock (osGetTime) is scaled up to the game clock in
   // platform_3ds.c; keep the rate a clean power of two for the timing derivations
   // below (TICKS_PER_STEP = 32768/60 etc.).
@@ -116,19 +130,24 @@ static inline uint16_t read_be16(const uint8_t* p) {
   // on-chip-RAM section attributes are no-ops (those sections don't exist here).
   #define IWRAM_FN
   #define EWRAM_BSS
+  #define FAST_BSS
   // The microsecond system clock (sceKernelGetSystemTimeWide) is scaled down to
   // the game clock in platform_psp.c; keep the rate a clean power of two for the
   // timing derivations below.
   #define CLOCK_HZ 32768
 #elif defined(PLATFORM_NDS)
-  #define IWRAM_FN
+  // Same section names as libnds' ITCM_CODE / DTCM_BSS (calico's ds9.ld copies
+  // .itcm and zeroes .sbss at boot).
+  #define IWRAM_FN __attribute__((section(".itcm"), long_call, noinline, target("arm")))
   #define EWRAM_BSS
+  #define FAST_BSS __attribute__((section(".sbss")))
   // Free-running DS timer at BUS_CLOCK/1024 = 33.51 MHz / 1024 ≈ 32728 Hz.
   #define CLOCK_HZ 32728
 #else
   // GBA: hot code in IWRAM (0 wait states, 32-bit ARM bus), big buffers in EWRAM.
   #define IWRAM_FN __attribute__((section(".iwram.text"), noinline, target("arm")))
   #define EWRAM_BSS __attribute__((section(".ewram")))
+  #define FAST_BSS
   // TM0 at 16.78 MHz / 1024 = 16384 Hz.
   #define CLOCK_HZ 16384
 #endif
@@ -148,7 +167,9 @@ void platform_init(void);
 uint16_t platform_keys(void);
 // Free-running ~CLOCK_HZ counter, 16-bit (wraps at 65536), for the game clock.
 uint16_t platform_timer(void);
-// Block until the next vertical blank; paces the render loop.
+// Block until the next vertical blank; paces the render loop. On the 3DS this
+// also swaps the frame presented since the last call in, so main.c calls it
+// after the presents there (before them everywhere else).
 void platform_vsync(void);
 
 // --- Stereoscopic 3D (3DS only) --------------------------------------------

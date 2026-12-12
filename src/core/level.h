@@ -13,11 +13,20 @@
 extern const uint8_t _binary_levels_mrg_start[];
 extern const uint8_t _binary_levels_mrg_end[];
 
-int convert_coord(int32_t raw);
-int get_pixel_coord(int32_t internal);
+// Raw level coordinate -> internal units (reference addPointSimple: v << 16 >> 3),
+// and internal units -> pixels (<< 3 >> 16). Inline: they're called per projected
+// track point and from the hot IWRAM/ITCM renderers.
+static inline int convert_coord(int32_t raw) {
+    return (int)((int32_t)raw << 16) >> 3;
+}
+static inline int get_pixel_coord(int32_t internal) {
+    return (int)((int32_t)internal << 3) >> 16;
+}
 const uint8_t* get_track_data(const uint8_t* mrg, int level_idx, int track_idx);
 // Number of tracks in a league.
 int level_track_count(const uint8_t* mrg, int level_idx);
+// A league's track table: `count` entries of {4-byte offset, NUL-terminated name}.
+const uint8_t* level_track_info(const uint8_t* mrg, int level_idx);
 // Flat global track index: tracks of all leagues before `league`, plus `track`.
 // This is the key into the SaveData arrays (see save.h).
 int global_track_index(const uint8_t* mrg, int league, int track);

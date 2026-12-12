@@ -62,3 +62,23 @@ copy_iwram:
 
 infinite_loop:
     b infinite_loop
+
+@ VBlank IRQ handler, called (in ARM mode) by the BIOS dispatcher through the
+@ pointer at 0x03007FFC. Acknowledges the pending interrupts in REG_IF and ORs
+@ them into the BIOS IntrCheck flags (0x03007FF8, reached through its mirror at
+@ 0x03FFFFF8 = 0x04000000 - 8) so VBlankIntrWait (swi 0x05) can return. Lives in
+@ IWRAM: copied there at boot with the rest of .iwram.text.
+.section .iwram.text, "ax", %progbits
+.arm
+.align 2
+.global irq_handler
+irq_handler:
+    mov   r0, #0x04000000
+    ldr   r1, [r0, #0x200]          @ r1 = IE | (IF << 16)
+    and   r1, r1, r1, lsr #16       @ r1 = IE & IF (interrupts to acknowledge)
+    add   r3, r0, #0x200
+    strh  r1, [r3, #2]              @ REG_IF: write-1-to-clear
+    ldrh  r2, [r0, #-8]             @ BIOS IntrCheck flags
+    orr   r2, r2, r1
+    strh  r2, [r0, #-8]
+    bx    lr

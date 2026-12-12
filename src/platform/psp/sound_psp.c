@@ -8,7 +8,7 @@
 // hardware returns immediately and playback runs on its own, the PSP's audio
 // output calls (sceAudioSRCOutputBlocking) block the calling thread until the
 // chunk has been consumed. So a dedicated worker thread owns playback: the game
-// thread just raises a flag on a crash (sound_play_crash), and the worker streams
+// thread just signals a semaphore on a crash (sound_play_crash), and the worker streams
 // the Wilhelm scream through the sample-rate-converter channel, which resamples
 // our SOUND_SAMPLE_RATE clip up to the PSP's 44.1 kHz output.
 //
@@ -30,7 +30,7 @@
 #define PSP_SRC_RATE 16000
 
 static short* g_clip;           // 16-bit stereo, SOUND_SAMPLE_RATE, FRAMES frames (zero-padded tail)
-static volatile int g_play;     // set by sound_play_crash, consumed by the worker
+static SceUID g_play_sema;      // signalled by sound_play_crash, waited on by the worker (max 1)
 static int g_ok;                // 1 once the clip and worker thread are ready
 
 static int audio_thread(SceSize args, void* argp) {
@@ -44,10 +44,9 @@ static int audio_thread(SceSize args, void* argp) {
     if (sceAudioSRCChReserve(CHUNK, PSP_SRC_RATE, 2) < 0) return 0;
 
     for (;;) {
-        // Poll for a play request. A 2 ms idle poll keeps latency inaudible while
-        // costing almost nothing when no crash is playing.
-        while (!g_play) sceKernelDelayThread(2000);
-        g_play = 0;
+        // Sleep until a play request: the thread is blocked (not polling) while
+        // no crash is playing, so it costs nothing between crashes.
+        if (sceKernelWaitSema(g_play_sema, 1, NULL) < 0) return 0;
 
         // Stream the clip; the channel stays reserved and simply goes idle (silent)
         // between crashes, ready for the next one.
@@ -69,17 +68,23 @@ void sound_init(void) {
         g_clip[i * 2 + 1] = s;
     }
 
+    g_play_sema = sceKernelCreateSema("crash_sfx", 0, 0, 1, NULL);
+    if (g_play_sema < 0) { free(g_clip); g_clip = 0; g_ok = 0; return; }
+
     int thid = sceKernelCreateThread("audio_thread", audio_thread, 0x12, 0x1000, 0, 0);
-    if (thid < 0) { free(g_clip); g_clip = 0; g_ok = 0; return; }
+    if (thid < 0) {
+        sceKernelDeleteSema(g_play_sema);
+        free(g_clip); g_clip = 0; g_ok = 0; return;
+    }
     sceKernelStartThread(thid, 0, 0);
     g_ok = 1;
 }
 
 void sound_play_crash(void) {
-    // Raise the flag; the worker thread plays the clip from the start. A crash hold
-    // (~2 s) is longer than the clip (~1 s), so playback always finishes before the
-    // next crash could retrigger it.
-    if (g_ok) g_play = 1;
+    // Wake the worker, which plays the clip from the start. A crash hold (~2 s) is
+    // longer than the clip (~1 s), so playback always finishes before the next
+    // crash could retrigger it. The semaphore's max of 1 drops duplicate requests.
+    if (g_ok) sceKernelSignalSema(g_play_sema, 1);
 }
 
 void sound_tick(void) {

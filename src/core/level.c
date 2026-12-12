@@ -6,34 +6,46 @@
 
 static int s_flag_tick = 0;
 
-int convert_coord(int32_t raw) {
-    // raw comes from read_be32, so it's a 32-bit signed integer.
-    // In reference: addPointSimple(var << 16 >> 3)
-    // To get pixel: point << 3 >> 16
-    return (int)((int32_t)raw << 16) >> 3;
-}
+// League directory of the .mrg, built once: where each league's track table
+// starts and the global index of its first track. Every menu redraw asks for
+// these (unlock state, counts, list rows), and each used to re-walk all earlier
+// leagues' name strings — from ROM wait-states on the GBA.
+static const uint8_t* s_dir_mrg;
+static const uint8_t* s_league_ptr[NUM_LEAGUES];   // -> the league's 4-byte track count
+static int s_league_base[NUM_LEAGUES];
 
-int get_pixel_coord(int32_t internal) {
-    return (int)((int32_t)internal << 3) >> 16;
+static const uint8_t* league_ptr(const uint8_t* mrg, int league) {
+    if (mrg != s_dir_mrg) {
+        const uint8_t* p = mrg;
+        int base = 0;
+        for (int l = 0; l < NUM_LEAGUES; l++) {
+            uint32_t count = read_be32(p);
+            s_league_ptr[l] = p;
+            s_league_base[l] = base;
+            base += (int)count;
+            p += 4;
+            for (int t = 0; t < (int)count; t++) { p += 4; while (*p++) ; }
+        }
+        s_dir_mrg = mrg;
+    }
+    if (league < 0) league = 0;
+    if (league >= NUM_LEAGUES) league = NUM_LEAGUES - 1;
+    return s_league_ptr[league];
 }
 
 int level_track_count(const uint8_t* mrg, int level_idx) {
-    const uint8_t* p = mrg;
-    for (int l = 0; l < level_idx; l++) {
-        uint32_t count = read_be32(p);
-        p += 4;
-        for (int t = 0; t < (int)count; t++) {
-            p += 4;
-            while (*p++) ;
-        }
-    }
-    return (int)read_be32(p);
+    return (int)read_be32(league_ptr(mrg, level_idx));
+}
+
+const uint8_t* level_track_info(const uint8_t* mrg, int level_idx) {
+    return league_ptr(mrg, level_idx) + 4;
 }
 
 int global_track_index(const uint8_t* mrg, int league, int track) {
-    int idx = 0;
-    for (int l = 0; l < league; l++) idx += level_track_count(mrg, l);
-    return idx + track;
+    league_ptr(mrg, league);   // make sure the directory is built
+    if (league < 0) league = 0;
+    if (league >= NUM_LEAGUES) league = NUM_LEAGUES - 1;
+    return s_league_base[league] + track;
 }
 
 int league_unlocked(const uint8_t* mrg, int league) {
@@ -52,17 +64,7 @@ int track_unlocked(const uint8_t* mrg, int league, int track) {
 }
 
 const uint8_t* get_track_data(const uint8_t* mrg, int level_idx, int track_idx) {
-    const uint8_t* p = mrg;
-    for (int l = 0; l < level_idx; l++) {
-        uint32_t count = read_be32(p);
-        p += 4;
-        for (int t = 0; t < (int)count; t++) {
-            p += 4;
-            while (*p++) ;
-        }
-    }
-    uint32_t count = read_be32(p); (void)count;
-    const uint8_t* track_info = p + 4;
+    const uint8_t* track_info = level_track_info(mrg, level_idx);
     for (int t = 0; t < track_idx; t++) {
         track_info += 4;
         while (*track_info++) ;
@@ -72,13 +74,7 @@ const uint8_t* get_track_data(const uint8_t* mrg, int level_idx, int track_idx) 
 }
 
 const char* get_track_name(const uint8_t* mrg, int league, int track) {
-    const uint8_t* p = mrg;
-    for (int l = 0; l < league; l++) {
-        uint32_t count = read_be32(p);
-        p += 4;
-        for (int t = 0; t < (int)count; t++) { p += 4; while (*p++) ; }
-    }
-    const uint8_t* track_info = p + 4;          // skip this league's track count
+    const uint8_t* track_info = level_track_info(mrg, league);
     for (int t = 0; t < track; t++) { track_info += 4; while (*track_info++) ; }
     return (const char*)(track_info + 4);       // each entry: 4-byte offset, name
 }
@@ -242,7 +238,7 @@ int draw_track_preview_flags(const uint8_t* data, int bx, int by, int bw, int bh
 
 // Fast magnitude approximation (matches ref GamePhysics::getSmthLikeMaxAbs):
 // ~0.983*max(|x|,|y|) + 0.431*min(|x|,|y|)
-IWRAM_FN static int fast_hypot(int x, int y) {
+static inline int fast_hypot(int x, int y) {
     int ax = x < 0 ? -x : x;
     int ay = y < 0 ? -y : y;
     int mx = ax > ay ? ax : ay;
@@ -269,7 +265,7 @@ void level_set_stereo_eye(int eye_sign) { s_stereo_eye = eye_sign; }
 
 // Project an internal track point to its near (riding) and far (ribbon) screen
 // coordinates. Returns near in (*nx,*ny), far in (*fx,*fy).
-IWRAM_FN static void project_point(int32_t ix, int32_t iy, int ox, int oy,
+static inline void project_point(int32_t ix, int32_t iy, int ox, int oy,
                           int* nx, int* ny, int* fx, int* fy) {
     int sx = get_pixel_coord(ix) + ox;
     int sy = oy - get_pixel_coord(iy);
@@ -281,8 +277,11 @@ IWRAM_FN static void project_point(int32_t ix, int32_t iy, int ox, int oy,
     if (m < 1) m = 1;
     *nx = sx;
     *ny = sy;
-    *fx = sx + ddx * RIBBON_DEPTH / m;
-    *fy = sy + ddy * RIBBON_DEPTH / m;
+    // One reciprocal instead of two divides per point (|ddx|,|ddy| <= ~1.02 m,
+    // so the products stay far inside 32 bits).
+    int k = (RIBBON_DEPTH << 16) / m;
+    *fx = sx + ((ddx * k) >> 16);
+    *fy = sy + ((ddy * k) >> 16);
 #if defined(PLATFORM_3DS)
     *fx += s_ribbon_dx;   // recede the far edge in stereo (0 outside the ribbon pass)
 #endif
@@ -295,7 +294,7 @@ void project_track_center(int32_t ix, int32_t iy, int ox, int oy, int* cx, int* 
     *cy = (ny + fy) >> 1;
 }
 
-IWRAM_FN static int seg_offscreen(int x1, int x2) {
+static inline int seg_offscreen(int x1, int x2) {
     return (x1 < -RIBBON_DEPTH && x2 < -RIBBON_DEPTH) ||
            (x1 >= SCREEN_WIDTH + RIBBON_DEPTH && x2 >= SCREEN_WIDTH + RIBBON_DEPTH);
 }
@@ -331,7 +330,7 @@ static void draw_flag_layer(const TrackGeom* g, int ox, int oy, int near) {
 
 // Binary search for the first point whose near (screen) X is >= target_px.
 // Relies on px[] being strictly increasing (guaranteed by load_level).
-IWRAM_FN static int first_point_at(const int* px, int count, int ox, int target_px) {
+static inline int first_point_at(const int* px, int count, int ox, int target_px) {
     int lo = 0, hi = count;
     while (lo < hi) {
         int mid = (lo + hi) >> 1;

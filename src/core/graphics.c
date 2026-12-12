@@ -92,7 +92,7 @@ color_t g_backbuf[SCREEN_WIDTH * SCREEN_HEIGHT] EWRAM_BSS __attribute__((aligned
 // 3DS). Every drawing primitive targets whichever canvas is active (g_canvas);
 // gfx_target_sub/main switch between them and present_sub_frame (the per-target
 // backend) copies this to the bottom screen. Other targets have a single screen.
-color_t g_subbuf[SCREEN_WIDTH * SCREEN_HEIGHT] EWRAM_BSS;
+color_t g_subbuf[SCREEN_WIDTH * SCREEN_HEIGHT] EWRAM_BSS __attribute__((aligned(16)));
 #endif
 static color_t* g_canvas = g_backbuf;
 #endif
@@ -123,8 +123,11 @@ void gfx_target_sub(void)  { g_canvas = g_subbuf; }
 // Fill the active canvas (used to clear the bottom screen; the main-screen
 // clear_screen lives in the per-target backend and always targets g_backbuf).
 void gfx_clear(color_t color) {
-    color_t* c = g_canvas;
-    for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) c[i] = color;
+    // Both canvases are 16-byte aligned and an even number of pixels, so fill
+    // two pixels per 32-bit store.
+    uint32_t c2 = (uint32_t)color | ((uint32_t)color << 16);
+    uint32_t* c = (uint32_t*)g_canvas;
+    for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT / 2; i++) c[i] = c2;
 }
 #endif
 
@@ -252,6 +255,10 @@ void draw_string_outlined(int x, int y, const char* str, color_t fg, color_t out
     draw_string(x,     y,     str, fg);
 }
 
+// Sprite texels carry bit 15 as their opacity mask. The NDS keeps it (it is the
+// display's opaque bit, see COLOR_OPAQUE); everywhere else it is cleared.
+#define SPRITE_PX(c) (COLOR_OPAQUE ? (color_t)(c) : (color_t)((c) & 0x7FFF))
+
 IWRAM_FN void draw_sprite(int x, int y, const color_t* data, int w, int h) {
     int cx0 = x < 0 ? 0 : x;
     int cy0 = y < 0 ? 0 : y;
@@ -263,7 +270,7 @@ IWRAM_FN void draw_sprite(int x, int y, const color_t* data, int w, int h) {
         color_t*       dst = vram + row * SCREEN_WIDTH + cx0;
         for (int col = cx0; col < cx1; col++) {
             color_t c = *src++;
-            if (c & 0x8000) *dst = c & 0x7FFF;
+            if (c & 0x8000) *dst = SPRITE_PX(c);
             dst++;
         }
     }
@@ -283,18 +290,52 @@ IWRAM_FN void draw_sprite_frame(int x, int y, const color_t* sheet, int sheet_w,
         color_t*       dst = vram + row * SCREEN_WIDTH + cx0;
         for (int col = cx0; col < cx1; col++) {
             color_t c = *src++;
-            if (c & 0x8000) *dst = c & 0x7FFF;
+            if (c & 0x8000) *dst = SPRITE_PX(c);
             dst++;
         }
     }
 }
 
 IWRAM_FN void fill_circle(int cx, int cy, int r, color_t color) {
+    color_t* canvas = G_CANVAS;
     for (int dy = -r; dy <= r; dy++) {
+        int py = cy + dy;
+        if ((unsigned)py >= SCREEN_HEIGHT) continue;
+        color_t* row = canvas + py * SCREEN_WIDTH;
         for (int dx = -r; dx <= r; dx++) {
-            if (dx * dx + dy * dy <= r * r) put_pixel(cx + dx, cy + dy, color);
+            int px = cx + dx;
+            if (dx * dx + dy * dy <= r * r && (unsigned)px < SCREEN_WIDTH) row[px] = color;
         }
     }
+}
+
+// Cohen-Sutherland clip of a segment to the screen. Returns 0 when the segment
+// misses the screen entirely. Only used when an endpoint is off-screen, so lines
+// that are fully visible keep their exact Bresenham pixels; without it a segment
+// reaching far off-screen would walk every invisible pixel.
+enum { CLIP_L = 1, CLIP_R = 2, CLIP_T = 4, CLIP_B = 8 };
+static inline int clip_outcode(int x, int y) {
+    int c = 0;
+    if (x < 0) c |= CLIP_L; else if (x >= SCREEN_WIDTH) c |= CLIP_R;
+    if (y < 0) c |= CLIP_T; else if (y >= SCREEN_HEIGHT) c |= CLIP_B;
+    return c;
+}
+static inline int clip_line(int* x1, int* y1, int* x2, int* y2) {
+    int c1 = clip_outcode(*x1, *y1), c2 = clip_outcode(*x2, *y2);
+    for (int iter = 0; iter < 8; iter++) {
+        if (!(c1 | c2)) return 1;
+        if (c1 & c2) return 0;
+        int c = c1 ? c1 : c2;
+        int dx = *x2 - *x1, dy = *y2 - *y1;
+        int x, y;
+        if (c & CLIP_T)      { y = 0;                 x = *x1 + (int)((int64_t)dx * (y - *y1) / dy); }
+        else if (c & CLIP_B) { y = SCREEN_HEIGHT - 1; x = *x1 + (int)((int64_t)dx * (y - *y1) / dy); }
+        else if (c & CLIP_R) { x = SCREEN_WIDTH - 1;  y = *y1 + (int)((int64_t)dy * (x - *x1) / dx); }
+        else                 { x = 0;                 y = *y1 + (int)((int64_t)dy * (x - *x1) / dx); }
+        if (c == c1) { *x1 = x; *y1 = y; c1 = clip_outcode(x, y); }
+        else         { *x2 = x; *y2 = y; c2 = clip_outcode(x, y); }
+    }
+    return 1;   // didn't settle (rounding): draw unclipped, the per-pixel test still guards
 }
 
 IWRAM_FN void draw_line(int x1, int y1, int x2, int y2, color_t color) {
@@ -331,6 +372,9 @@ IWRAM_FN void draw_line(int x1, int y1, int x2, int y2, color_t color) {
         if (i < w) line[i] = color;
         return;
     }
+
+    if ((clip_outcode(x1, y1) | clip_outcode(x2, y2)) && !clip_line(&x1, &y1, &x2, &y2))
+        return;
 
     // Bresenham: incremental pointer avoids per-pixel multiply,
     // unsigned cast folds the 0<=x<W and 0<=y<H checks into one compare each.

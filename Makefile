@@ -7,6 +7,7 @@
 #   make            # one ROM per levels/*.mrg  ->  release/gba/ReGravity_Defied_<mod>_v<ver>.gba
 #   make assets     # regenerate src/generated/gd_assets.h + gd_sound.h from assets/
 #   make debug      # build with mGBA debug logging (-DDEBUG)
+#   make GBA_SAFE_WAITSTATES=1   # BIOS-default EWRAM timing (max hardware compatibility)
 #   make clean      # remove build/gba and release/gba
 
 CROSS   = arm-none-eabi-
@@ -36,6 +37,12 @@ CFLAGS = -mthumb -mthumb-interwork -mlittle-endian -mcpu=arm7tdmi \
          -mtune=arm7tdmi -fno-strict-aliasing -fno-exceptions \
          -O3 -Wall -DGAME_VERSION='"$(VERSION)"' $(INCLUDE)
 LDFLAGS = -mthumb -mthumb-interwork -nostartfiles -T $(PLAT_DIR)/gba.ld
+
+# `make GBA_SAFE_WAITSTATES=1`: keep the BIOS-default EWRAM timing (see
+# platform_gba.c) for hardware that doesn't support the 1-wait-state setting.
+ifneq ($(GBA_SAFE_WAITSTATES),)
+CFLAGS += -DGBA_SAFE_WAITSTATES
+endif
 
 # Portable core + GBA backend C sources, plus the GBA startup assembly.
 SRCS_C = $(wildcard $(CORE_DIR)/*.c) $(wildcard $(PLAT_DIR)/*.c)
@@ -78,7 +85,7 @@ $$(BUILD_DIR)/$(1)/levels.o: $$(LEVELS_DIR)/$(1).mrg
 	cd $$(BUILD_DIR)/$(1) && $$(OBJCOPY) -I binary -O elf32-littlearm -B arm --rename-section .data=.rodata,alloc,load,readonly,data,contents levels.mrg levels.o
 
 $$(BUILD_DIR)/$(1)/$(TARGET).elf: $$($(1)_OBJS)
-	$$(CC) $$($(1)_OBJS) $$(LDFLAGS) -o $$@
+	$$(CC) $$($(1)_OBJS) $$(LDFLAGS) -Wl,-Map,$$(BUILD_DIR)/$(1)/$(TARGET).map -o $$@
 
 $$(RELEASE_DIR)/$(TARGET)_$(1)_v$(VERSION).gba: $$(BUILD_DIR)/$(1)/$(TARGET).elf
 	@mkdir -p $$(RELEASE_DIR)

@@ -64,8 +64,9 @@ LDFLAGS = -G0 -L$(PSPDIR)/lib -L$(PSPSDK)/lib -Wl,-zmax-page-size=128
 # Only the extra stub libs this game needs; psp-gcc's specs already link
 # pspuser/pspkernel/libc (listing them again reorders the import stubs and
 # psp-fixup-imports then warns "stubs out of order"). -lpspgu+ge present the
-# frame, -lpspctrl reads buttons, -lpspdisplay paces vblank, -lpspaudio plays SFX.
-LIBS    = -lpspgu -lpspaudio -lpspdebug -lpspdisplay -lpspge -lpspctrl
+# frame, -lpspctrl reads buttons, -lpspdisplay paces vblank, -lpspaudio plays SFX,
+# -lpsppower raises the CPU clock to 333 MHz.
+LIBS    = -lpspgu -lpspaudio -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpsppower
 
 # HOME-menu title baked into PARAM.SFO, and the 144x80 ICON0.PNG shown beside the
 # entry in the PSP's Game menu (generated from assets/icon.jpg, best-effort).

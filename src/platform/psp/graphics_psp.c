@@ -39,6 +39,16 @@ struct CVertex { unsigned int color; short x, y, z; short pad; };
 // handful of slice sprites and an optional fade quad).
 static unsigned int gu_list[16384] __attribute__((aligned(16)));
 
+// Set while the GE may still be reading g_backbuf / gu_list for the last
+// present. present_frame doesn't wait for the blit to finish: the CPU goes on to
+// input and physics while the GE copies, and only the next write to the back
+// buffer (clear_screen) or the next display list (present_frame) waits for it.
+static int g_gu_pending;
+
+static void gu_wait(void) {
+    if (g_gu_pending) { sceGuSync(0, 0); g_gu_pending = 0; }
+}
+
 // Current fade level, 0 = normal .. 16 = black. Drawn as a translucent black
 // overlay after the framebuffer blit, mimicking the GBA BLDY / NDS master-
 // brightness hardware fades (the GE has no per-frame brightness register).
@@ -73,11 +83,18 @@ void gfx_psp_init(void) {
 }
 
 void clear_screen(color_t color) {
-    color_t* b = g_backbuf;
-    for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) b[i] = color;
+    // Every frame's drawing starts here, so this is where the CPU must wait for
+    // the GE to finish reading the previous frame out of g_backbuf.
+    gu_wait();
+    // 16-byte aligned, even pixel count: two pixels per store.
+    uint32_t c2 = (uint32_t)color | ((uint32_t)color << 16);
+    uint32_t* b = (uint32_t*)g_backbuf;
+    for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT / 2; i++) b[i] = c2;
 }
 
 void present_frame(void) {
+    gu_wait();   // gu_list is reused: the previous list must have completed
+
     // The back buffer was just filled by the CPU rasteriser; flush it from the
     // data cache so the GE reads the current pixels (not stale cached lines).
     sceKernelDcacheWritebackRange(g_backbuf, SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(color_t));
@@ -119,7 +136,7 @@ void present_frame(void) {
     }
 
     sceGuFinish();
-    sceGuSync(0, 0);
+    g_gu_pending = 1;   // runs in the background; see gu_wait
 }
 
 // Software brightness fades, mirroring the GBA BLDY darken / NDS master-brightness
