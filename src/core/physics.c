@@ -609,6 +609,9 @@ IWRAM_FN static void collide_response(int slot) {
 }
 
 // GamePhysics::method_39 — adaptive sub-stepping driver.
+#define SOLVER_BUDGET 128
+static int s_solver_passes;   // integrate() passes used by the last step
+int physics_last_step_cost(void) { return s_solver_passes; }
 IWRAM_FN static int step_solver(int total) {
     int started = field_68;
     int var3 = 0;
@@ -616,16 +619,20 @@ IWRAM_FN static int step_solver(int total) {
     // Overall backstop: when a collision keeps reporting penetration (r == 0), the
     // step is halved and retried via label77 without var3 advancing, so a pose the
     // solver can't separate would re-enter forever (the other half of the on-crash
-    // freeze). A normal step needs only a handful of integrate() passes, so cap the
-    // total and bail well before it is noticeable — the inner contact loop is
-    // bounded above, this bounds the substep search.
+    // freeze). A normal riding step needs at most ~20 integrate() passes (measured
+    // over every track of both packs), so cap the total at 128: ample margin, yet a
+    // pose that can't be resolved — typically a tumbling wreck — gives up within a
+    // frame's worth of work on the GBA instead of grinding for a second or more
+    // (the old 4096 cap). The inner contact loop is bounded above; this bounds the
+    // substep search.
     int budget = 0;
 
 label77:
     do {
         int r;
         while (var3 < total) {
-            if (++budget > 4096) return 5;
+            s_solver_passes = ++budget;
+            if (budget > SOLVER_BUDGET) return 5;
             integrate(var4 - var3);
             if (!started && reached_finish()) r = 3;
             else r = collide_all(index10);
@@ -762,6 +769,7 @@ void init_bike(Bike* b, const uint8_t* track_data) {
     build_moto(lvl_startPosX << 1, lvl_startPosY << 1);
 
     b->crash = 0;
+    b->stuck = 0;
     b->x = nodes[0].mc[index01].x >> 1;
     b->y = nodes[0].mc[index01].y >> 1;
     for (int i = 0; i < 6; i++) {
@@ -795,6 +803,7 @@ IWRAM_FN void update_physics(Bike* b, const uint8_t* track_data, uint16_t keys) 
     // burning the solver's whole iteration budget — the stuck wreck with a
     // slow-running timer.
     b->crash = field_36 || field_35 || r == 5;
+    b->stuck = (r == 5);
     b->x = nodes[0].mc[index01].x >> 1;
     b->y = nodes[0].mc[index01].y >> 1;
     for (int i = 0; i < 6; i++) {

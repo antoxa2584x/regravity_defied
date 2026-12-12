@@ -389,7 +389,6 @@ static void draw_sub_screen(enum State state, const uint8_t* mrg, const uint8_t*
 typedef struct {
     int timer, attempts;       // run timer + attempt counter (HUD)
     int start_x, finish_x;     // progress-bar span (single-screen targets only)
-    int crash_flash;           // red impact-flash countdown on the death screen
     int finish_time, finish_has_delta, finish_delta, finish_unlocked, finish_new_best;
 } PlayHud;
 
@@ -457,11 +456,9 @@ static void render_gameplay(enum State state, const uint8_t* cur_track,
     }
 #endif
 
-    // Death screen: a brief red impact flash, then the wreck stays on screen with
-    // a "CRASHED" message for the 2s hold (see STATE_DEAD).
+    // Death screen: the wreck keeps tumbling (crash camera, see STATE_DEAD) under a
+    // "CRASHED" message for the 2s hold.
     if (state == STATE_DEAD) {
-        if (h->crash_flash > 0)
-            draw_rect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, COLOR(28, 0, 0));
         draw_string_centered_outlined(SCREEN_HEIGHT / 2 - 12, "CRASHED",
                                       COLOR(31, 31, 31), COLOR(0, 0, 0));
         draw_string_centered_outlined(SCREEN_HEIGHT / 2 + 2, BTN_A ": RETRY   " BTN_B ": QUIT",
@@ -542,8 +539,9 @@ int main() {
     int start_x = -1000000;    // pixel X of the start flag; timing begins when the front wheel passes it
     int timer_started = 0;     // is the front wheel past the start flag (timing this run)
     int attempts = 0;          // crashes + 1 on the current track (the run count)
-    int crash_flash = 0;       // frames of red hit-flash still owed after a crash
     uint32_t crash_deadline = 0; // wall-clock tick at which the death hold ends
+    int wreck_frozen = 0;      // crash camera: stop simulating the wreck (see STATE_DEAD)
+    #define WRECK_MAX_PASSES 32
     int prev_state = -1;   // force a redraw on the first frame
     int prev_blink = -1;
 
@@ -721,7 +719,6 @@ int main() {
                 timer = 0;
                 timer_started = 0;  // starts once the front wheel passes the start flag
                 attempts = 1;       // this run; bumped on each crash-restart
-                crash_flash = 0;
                 get_track_flags(cur_track, &start_x, NULL, &finish_x, NULL);
                 tm_accum = 0;  // don't dump menu idle time into the first tick
               }
@@ -748,8 +745,8 @@ int main() {
                     // Hold on the wreck for 2s (see STATE_DEAD) before respawning,
                     // rather than restarting instantly. Keep the crash pose on
                     // screen; the respawn happens when the hold expires.
-                    crash_flash = 6;   // ~0.1s red hit-flash on impact
                     crash_deadline = clock_ticks + 2u * CLOCK_HZ;
+                    wreck_frozen = player_bike.stuck;
                     state = STATE_DEAD;
                     break;
                 }
@@ -798,6 +795,21 @@ int main() {
                 state = STATE_MENU_TRACK;
             }
         } else if (state == STATE_DEAD) {
+            // Crash camera, as in the original: the scene keeps running during
+            // the ~2s hold — the rider tumbles, a broken frame falls apart — and
+            // the camera follows the wreck, instead of freezing on the impact
+            // frame. No input (the rider is out of control), no timing or finish
+            // checks. If the solver can't resolve the wreck's pose (stuck), the
+            // scene freezes there, like the reference does for that status — and
+            // also as soon as a step gets expensive (normal steps take a handful
+            // of solver passes), so a wreck in a pathological pose can never eat
+            // the frame budget on the GBA.
+            for (int s = 0; s < steps && !wreck_frozen; s++) {
+                update_physics(&player_bike, cur_track, 0);
+                if (player_bike.stuck || physics_last_step_cost() > WRECK_MAX_PASSES)
+                    wreck_frozen = 1;
+            }
+
             // Hold on the wreck for ~2s, then respawn for the next attempt.
             // START/A skips the wait; SELECT/B bails to the track menu.
             if (keys_pressed & (KEY_SELECT | KEY_B)) {
@@ -808,7 +820,6 @@ int main() {
                 timer = 0;
                 timer_started = 0;
                 attempts++;
-                crash_flash = 0;
                 tm_accum = 0;   // don't bank the hold time into the first sim step
                 state = STATE_GAME;
             }
@@ -1115,7 +1126,7 @@ int main() {
             } else if (state == STATE_GAME || state == STATE_TRACK_VIEW
                        || state == STATE_DEAD || state == STATE_FINISHED) {
                 gfx_set_ui_scale(1);   // in-game HUD draws at native size
-                PlayHud hud = { timer, attempts, start_x, finish_x, crash_flash,
+                PlayHud hud = { timer, attempts, start_x, finish_x,
                                 finish_time, finish_has_delta, finish_delta,
                                 finish_unlocked, finish_new_best };
                 // The enclosing per-eye loop (3DS) supplies eye_sign and re-clears
@@ -1165,7 +1176,6 @@ int main() {
             tm_accum = 0;
         }
         sound_tick();
-        if (crash_flash > 0) crash_flash--;
     }
 
     return 0;

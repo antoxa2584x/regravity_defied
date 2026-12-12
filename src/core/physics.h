@@ -19,6 +19,8 @@ typedef struct {
     PhysicsPoint nodes[6]; // 0=Frame, 1=FrontWheel, 2=RearWheel, 3=Fork, 4=RearMount, 5=Rider
     int32_t x, y;    // View center (approximate)
     int crash;
+    int stuck;       // the solver couldn't resolve the last step (reference status
+                     // 5): the pose is frozen, so stop simulating this bike
 } Bike;
 
 #define GRAVITY 100
@@ -40,6 +42,10 @@ void draw_bike(Bike* b, int ox, int oy);
 void draw_bike_shadow(Bike* b, int ox, int oy);
 void physics_reset_shadow(void);
 #endif
+
+// integrate() passes the solver needed for the last update_physics step: ~1-20
+// while riding, more for a wreck tumbling into a pose it struggles to resolve.
+int physics_last_step_cost(void);
 
 // Select engine league before init_bike: 0=100cc, 1=175cc, 2=220cc.
 void physics_set_league(int league);

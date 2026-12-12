@@ -21,6 +21,7 @@
 #define REG_IE  (*(volatile uint16_t*)0x04000200)
 #define REG_IME (*(volatile uint16_t*)0x04000208)
 #define IRQ_VBLANK 0x0001
+#define IRQ_TIMER2 0x0020
 // The BIOS IRQ dispatcher jumps through this IWRAM word (set in platform_init).
 #define REG_IRQ_HANDLER (*(void (**)(void))0x03007FFC)
 #ifndef VRAM
@@ -43,6 +44,11 @@
 // Timer 1 — sample clock for DirectSound (Timer 0 is the game clock).
 #define REG_TM1CNT_L (*(volatile uint16_t*)0x04000104)
 #define REG_TM1CNT_H (*(volatile uint16_t*)0x04000106)
+// Timer 2 — counts played samples (cascaded off Timer 1) to end the SFX.
+#define REG_TM2CNT_L (*(volatile uint16_t*)0x04000108)
+#define REG_TM2CNT_H (*(volatile uint16_t*)0x0400010A)
+#define TM_CASCADE    0x0004
+#define TM_IRQ        0x0040
 #define TM_ENABLE     0x0080
 #define TM_PRESCALE_1024 0x0003
 
