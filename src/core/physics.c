@@ -823,7 +823,9 @@ IWRAM_FN void update_physics(Bike* b, const uint8_t* track_data, uint16_t keys) 
 #define PI_F16        205887   // pi * 65536
 #define QTR_PI_F16    51472    // pi/4 * 65536
 #define THREE_QTR_F16 154415   // 3pi/4 * 65536
-static inline int atan2_f16(int y, int x) {
+// One shared (IWRAM) copy: draw_bike calls it at several sites, and inlining it
+// into each roughly doubles draw_bike's size.
+IWRAM_FN static int atan2_f16(int y, int x) {
     if (x == 0 && y == 0) return 0;
     int aby = (y < 0) ? -y : y;
     if (aby == 0) aby = 1;

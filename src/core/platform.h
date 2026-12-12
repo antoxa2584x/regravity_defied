@@ -110,8 +110,10 @@ static inline uint16_t read_be16(const uint8_t* p) {
 // mode, zero wait states) and FAST_BSS puts the physics state in DTCM, so the
 // solver never contends with the framebuffer for the ARM9's small caches.
 // IWRAM_FN is noinline on purpose: a hot loop inlined into a slow-memory caller
-// would run from there. Small helpers are static inline instead, so they inline
-// into their (fast-memory) callers.
+// would run from there. It is also noclone: newer GCCs otherwise emit extra
+// specialised copies (.constprop) of hot functions, which on the GBA spend the
+// 32 KB of IWRAM twice for one routine. Small helpers are static inline instead,
+// so they inline into their (fast-memory) callers.
 #if defined(HOST_BUILD)
   #define IWRAM_FN
   #define EWRAM_BSS
@@ -145,7 +147,7 @@ static inline uint16_t read_be16(const uint8_t* p) {
   #define CLOCK_HZ 32728
 #else
   // GBA: hot code in IWRAM (0 wait states, 32-bit ARM bus), big buffers in EWRAM.
-  #define IWRAM_FN __attribute__((section(".iwram.text"), noinline, target("arm")))
+  #define IWRAM_FN __attribute__((section(".iwram.text"), noinline, noclone, target("arm")))
   #define EWRAM_BSS __attribute__((section(".ewram")))
   #define FAST_BSS
   // TM0 at 16.78 MHz / 1024 = 16384 Hz.
