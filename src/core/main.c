@@ -12,7 +12,7 @@
 
 // Game version string, normally baked in by the Makefile (-DGAME_VERSION).
 #ifndef GAME_VERSION
-#define GAME_VERSION "1.0"
+#define GAME_VERSION "1.1"
 #endif
 
 // Title text. The 3DS build adds a "3D" tag to flag its stereoscopic top

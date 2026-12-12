@@ -30,7 +30,7 @@ TDSXTOOL  := $(DEVKITPRO)/tools/bin/3dsxtool
 SMDHTOOL  := $(DEVKITPRO)/tools/bin/smdhtool
 
 TARGET  = ReGravity_Defied
-VERSION = 1.0
+VERSION = 1.1
 
 # Source layout: portable core + generated assets + the 3DS platform backend.
 CORE_DIR    = src/core

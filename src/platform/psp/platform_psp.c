@@ -15,7 +15,7 @@
 // thread attributes define special ELF sections the kernel reads when loading
 // the EBOOT; they may live in any linked object, so they sit beside the rest of
 // the PSP-specific bring-up here rather than in the portable main.c.
-PSP_MODULE_INFO("ReGravityDefied", 0, 1, 0);
+PSP_MODULE_INFO("ReGravityDefied", 0, 1, 1);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
 // Implemented in graphics_psp.c: gfx_psp_init() brings up the Graphics Engine (GU)

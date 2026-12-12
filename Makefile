@@ -18,7 +18,7 @@ OBJCOPY = $(CROSS)objcopy
 PYTHON ?= python3
 
 TARGET  = ReGravity_Defied
-VERSION = 1.0
+VERSION = 1.1
 
 # Source layout: portable core + generated assets + the GBA platform backend.
 CORE_DIR    = src/core
