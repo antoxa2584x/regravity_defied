@@ -64,7 +64,8 @@ sudo apt install gcc-arm-none-eabi binutils-arm-none-eabi make
 make            # one ROM per levels/*.mrg  →  release/gba/ReGravity_Defied_<mod>_v<ver>.gba
 make assets     # regenerate src/generated/gd_assets.h + gd_sound.h from assets/
 make debug      # build with mGBA debug logging (-DDEBUG)
-make clean      # remove build/gba and release/gba
+make BATTERYLESS=1   # ROMs for battery-less reproduction carts  →  *_batteryless.gba
+make clean      # remove build/gba and the ROMs (keeps emulator .sav files in release/gba)
 ```
 
 Every target writes its ROMs to `release/<platform>/` (objects go under `build/<platform>/`).
@@ -169,6 +170,12 @@ for your device. All targets run in an emulator too (see each build section abov
 2. Launch it from the cart's menu.
 3. **Saves** need a flashcart with SRAM save support; progress is stored in the ROM's battery SRAM.
 
+**Reproduction carts without a battery** (cheap bootleg boards with an SRAM chip but no
+coin cell, e.g. flashed with FlashGBX) lose SRAM at power-off. Build with
+`make BATTERYLESS=1` and flash the `*_batteryless.gba`: it detects the cart's flash chip
+and keeps the save in a spare flash sector instead (the game pauses ~1 s while saving).
+Don't use that ROM on PSRAM flashcarts (EZ-Flash, EverDrive) — use the regular one there.
+
 ### Nintendo DS / DSi — `release/nds/*.nds`
 - **DS / DS Lite:** copy the `.nds` to a DS flashcart (R4, etc.) and launch from its menu.
 - **DSi / 3DS (homebrew):** the `.nds` is DSi-flagged — run it from the SD card via [TWiLight Menu++](https://github.com/DS-Homebrew/TWiLightMenu) or nds-bootstrap.
@@ -269,7 +276,7 @@ only the thin hardware backends change:
 | **Stereoscopic 3D** | — | — | per-layer parallax, rendered once per eye, scaled by the 3D slider | — |
 | **Frame timing** | fixed 60 Hz sim; ~30 fps render | fixed 60 Hz sim; 60 fps render | fixed 60 Hz sim; 60 fps render | fixed 60 Hz sim; 60 fps render |
 | **Sound** | DirectSound FIFO (hand-fed) | `soundPlaySample` (ARM7) | libctru `ndsp` | `sceAudio` SRC (worker thread) |
-| **Save** | battery SRAM | `regravity_<mod>.sav` on SD via libfat | `regravity_defied_<mod>.sav` on SD via stdio | `regravity_defied_<mod>.sav` in the game folder |
+| **Save** | battery SRAM (or cart flash: `BATTERYLESS=1`) | `regravity_<mod>.sav` on SD via libfat | `regravity_defied_<mod>.sav` on SD via stdio | `regravity_defied_<mod>.sav` in the game folder |
 
 ---
 

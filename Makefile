@@ -8,7 +8,9 @@
 #   make assets     # regenerate src/generated/gd_assets.h + gd_sound.h from assets/
 #   make debug      # build with mGBA debug logging (-DDEBUG)
 #   make GBA_SAFE_WAITSTATES=1   # BIOS-default EWRAM timing (max hardware compatibility)
-#   make clean      # remove build/gba and release/gba
+#   make BATTERYLESS=1  # ROMs for battery-less reproduction carts: saves go to the
+#                       # cart's flash chip (release/gba/*_batteryless.gba)
+#   make clean      # remove build/gba and the ROMs (keeps release/gba/*.sav saves)
 
 CROSS   = arm-none-eabi-
 CC      = $(CROSS)gcc
@@ -31,7 +33,7 @@ INCLUDE = -I$(CORE_DIR) -I$(GEN_DIR) -I$(PLAT_DIR)
 # Each levels/*.mrg produces its own ROM: release/gba/$(TARGET)_<name>_v<ver>.gba
 LEVEL_FILES = $(wildcard $(LEVELS_DIR)/*.mrg)
 MODS = $(patsubst $(LEVELS_DIR)/%.mrg,%,$(LEVEL_FILES))
-ROMS = $(foreach m,$(MODS),$(RELEASE_DIR)/$(TARGET)_$(m)_v$(VERSION).gba)
+ROMS = $(foreach m,$(MODS),$(RELEASE_DIR)/$(TARGET)_$(m)_v$(VERSION)$(ROM_SUFFIX).gba)
 
 CFLAGS = -mthumb -mthumb-interwork -mlittle-endian -mcpu=arm7tdmi \
          -mtune=arm7tdmi -fno-strict-aliasing -fno-exceptions \
@@ -42,6 +44,15 @@ LDFLAGS = -mthumb -mthumb-interwork -nostartfiles -T $(PLAT_DIR)/gba.ld
 # platform_gba.c) for hardware that doesn't support the 1-wait-state setting.
 ifneq ($(GBA_SAFE_WAITSTATES),)
 CFLAGS += -DGBA_SAFE_WAITSTATES
+endif
+
+# `make BATTERYLESS=1`: for reproduction carts with SRAM but no battery, keep the
+# save in a spare sector of the cart's flash chip (see save_gba.c). Built into its
+# own object dir and ROM name, since it must not run on PSRAM flashcarts.
+ifneq ($(BATTERYLESS),)
+CFLAGS    += -DGBA_BATTERYLESS
+BUILD_DIR := $(BUILD_DIR)_batteryless
+ROM_SUFFIX = _batteryless
 endif
 
 # Portable core + GBA backend C sources, plus the GBA startup assembly.
@@ -87,7 +98,7 @@ $$(BUILD_DIR)/$(1)/levels.o: $$(LEVELS_DIR)/$(1).mrg
 $$(BUILD_DIR)/$(1)/$(TARGET).elf: $$($(1)_OBJS)
 	$$(CC) $$($(1)_OBJS) $$(LDFLAGS) -Wl,-Map,$$(BUILD_DIR)/$(1)/$(TARGET).map -o $$@
 
-$$(RELEASE_DIR)/$(TARGET)_$(1)_v$(VERSION).gba: $$(BUILD_DIR)/$(1)/$(TARGET).elf
+$$(RELEASE_DIR)/$(TARGET)_$(1)_v$(VERSION)$(ROM_SUFFIX).gba: $$(BUILD_DIR)/$(1)/$(TARGET).elf
 	@mkdir -p $$(RELEASE_DIR)
 	$$(OBJCOPY) -O binary $$< $$@
 	$$(PYTHON) gbafix.py $$@ -t "REGRAVITY" -c "RGDE" -m "00" -v $(VERSION)
@@ -95,8 +106,11 @@ endef
 
 $(foreach m,$(MODS),$(eval $(call MOD_template,$(m))))
 
+# Keep release/gba/*.sav: emulators store the battery save next to the ROM, so
+# wiping the whole release dir would silently erase the player's progress.
 clean:
-	rm -rf $(BUILD_DIR) $(RELEASE_DIR)
+	rm -rf $(BUILD_DIR) $(BUILD_DIR)_batteryless
+	rm -f $(RELEASE_DIR)/*.gba
 
 debug: CFLAGS += -DDEBUG
 debug: all

@@ -49,6 +49,10 @@ SECTIONS {
     __iwram_code_start_sym = ADDR(.iwram.text);
     __iwram_code_end_sym = ADDR(.iwram.text) + SIZEOF(.iwram.text);
 
+    /* End of the ROM image (.iwram.text is the last thing loaded from ROM). The
+       batteryless build keeps its save in the flash sector after this. */
+    __rom_end = LOADADDR(.iwram.text) + SIZEOF(.iwram.text);
+
     /* .data + .bss + .iwram.text share IWRAM with the stacks, which grow down
        from 0x03007F00 (System) / 0x03007FA0 (IRQ). Fail the link instead of
        letting the hot code silently overlap the stack: keep >= 4 KB for it. */
