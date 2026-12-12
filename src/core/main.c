@@ -540,7 +540,7 @@ int main() {
     int finish_has_delta = 0;  // was there a previous best to compare against
     int finish_x = 1000000;
     int start_x = -1000000;    // pixel X of the start flag; timing begins when the front wheel passes it
-    int timer_started = 0;     // has the front wheel crossed the start flag this run
+    int timer_started = 0;     // is the front wheel past the start flag (timing this run)
     int attempts = 0;          // crashes + 1 on the current track (the run count)
     int crash_flash = 0;       // frames of red hit-flash still owed after a crash
     uint32_t crash_deadline = 0; // wall-clock tick at which the death hold ends
@@ -757,7 +757,11 @@ int main() {
                 // frame the wheel crosses the start flag and ends when it
                 // crosses the finish flag.
                 int front_px = get_pixel_coord(player_bike.nodes[1].x);
-                if (!timer_started && front_px >= start_x) timer_started = 1;
+                // Like the original, riding back behind the start flag resets
+                // the clock (reference updatePhysics status 4), so a botched
+                // start can be retried without restarting the track.
+                if (front_px < start_x) { timer_started = 0; timer = 0; }
+                else timer_started = 1;
                 if (timer_started) timer++;
                 if (front_px >= finish_x) {
                     state = STATE_FINISHED;
@@ -1132,11 +1136,11 @@ int main() {
         // outruns the scan beam, so nothing tears. Skip the copy when we did
         // not redraw: VRAM already holds the last presented frame.
         //
-        // The 3DS is the exception: its top screen is double-buffered, so the
+        // The 3DS and PSP are the exception: they are double-buffered, so the
         // presents write the hidden buffers and platform_vsync then swaps them in
-        // at the next VBlank (flush + swap + wait, the libctru order). Presenting
-        // after the wait there would show every frame one frame late.
-#if !defined(PLATFORM_3DS)
+        // at the next VBlank. Presenting after the wait there would show every
+        // frame one frame late.
+#if !defined(PRESENT_BEFORE_VSYNC)
         platform_vsync();
 #endif
         if (redraw && !top_presented) present_frame();
@@ -1148,7 +1152,7 @@ int main() {
             draw_sub_screen(state, mrg, cur_track, level_idx, track_idx,
                             clock_ticks / CHECKER_TICKS, blink);
 #endif
-#if defined(PLATFORM_3DS)
+#if defined(PRESENT_BEFORE_VSYNC)
         platform_vsync();
 #endif
 

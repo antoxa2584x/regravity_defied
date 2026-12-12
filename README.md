@@ -92,7 +92,7 @@ make -f Makefile.nds clean
 
 Run a `release/nds/ReGravity_Defied_*.nds` in a DS emulator (**melonDS**, DeSmuME) or on real
 hardware — flashcart on DS/DS Lite, or directly on a homebrew-enabled **DSi/3DS** (the
-`.nds` is flagged DSi-compatible). Saves are written to the SD card as `regravity.sav`.
+`.nds` is flagged DSi-compatible). Saves are written to the SD card as `regravity_<mod>.sav`.
 
 > 🆕 The DS/DSi target is new: it builds, links, and packages a valid `.nds`, but
 > hasn't yet been verified on hardware/emulator. The GBA build remains the primary,
@@ -114,7 +114,7 @@ make -f Makefile.3ds clean
 
 Run a `release/3ds/ReGravity_Defied_*.3dsx` in **Citra** or on a homebrew-enabled 3DS/2DS (copy
 to the SD card and launch from the Homebrew Launcher). Saves are written to the SD
-card root as `regravity_defied.sav`.
+card root as `regravity_defied_<mod>.sav`.
 
 The 3DS is the second **dual-screen** target, so it reuses the DS layout — the
 track-detail card and the in-game progress minimap live on the bottom screen.
@@ -150,8 +150,8 @@ The PSP has a single screen, so it uses the GBA single-screen layout
 (with the **interface drawn at 2× and reflowed** for the larger panel), rendered at the
 LCD's native **480×272**. Cross accelerates, Circle/Square brake, the D-pad or analog
 stick lean/steer, and the shoulder triggers are L/R — and the on-screen prompts show
-the PSP's **✗ / ◯ glyphs** instead of A/B. Saves are written to the Memory Stick at
-`ms0:/PSP/SAVEDATA/regravity_defied.sav`.
+the PSP's **✗ / ◯ glyphs** instead of A/B. Saves are written next to the
+`EBOOT.PBP`, in the game's own folder, as `regravity_defied_<mod>.sav`.
 
 > 🆕 The PSP target is new: it builds against pspsdk and packages a valid
 > `EBOOT.PBP`, but hasn't yet been verified on hardware/emulator. The GBA build
@@ -172,19 +172,19 @@ for your device. All targets run in an emulator too (see each build section abov
 ### Nintendo DS / DSi — `release/nds/*.nds`
 - **DS / DS Lite:** copy the `.nds` to a DS flashcart (R4, etc.) and launch from its menu.
 - **DSi / 3DS (homebrew):** the `.nds` is DSi-flagged — run it from the SD card via [TWiLight Menu++](https://github.com/DS-Homebrew/TWiLightMenu) or nds-bootstrap.
-- **Saves** are written to the SD card as `regravity.sav`.
+- **Saves** are written to the SD card as `regravity_<mod>.sav` (one per mod).
 
 ### Nintendo 3DS / 2DS — `release/3ds/*.3dsx`
 1. On a homebrew-enabled console, copy the `.3dsx` to the SD card's `/3ds/` folder.
 2. Launch it from the **Homebrew Launcher**.
-3. **Saves** are written to the SD card root as `regravity_defied.sav`.
+3. **Saves** are written to the SD card root as `regravity_defied_<mod>.sav` (one per mod).
 
 ### Sony PSP — `release/psp/*.zip`
 1. On a CFW / homebrew-enabled PSP, **extract the `.zip` into `ms0:/PSP/GAME/`** on the
    Memory Stick (it already contains a `ReGravity_Defied_<mod>_v<ver>/EBOOT.PBP` folder,
    so it lands at `ms0:/PSP/GAME/ReGravity_Defied_<mod>_v<ver>/EBOOT.PBP`).
 2. The entry appears in the PSP's **Game** menu with its icon; launch it there.
-3. **Saves** are written to `ms0:/PSP/SAVEDATA/regravity_defied.sav`.
+3. **Saves** are written into the game folder as `regravity_defied_<mod>.sav` (one per mod).
 
 > Equivalently, copy the unzipped `release/psp/ReGravity_Defied_<mod>_v<ver>/` folder
 > directly into `ms0:/PSP/GAME/` — the `.zip` is just that folder, packaged.
@@ -269,7 +269,7 @@ only the thin hardware backends change:
 | **Stereoscopic 3D** | — | — | per-layer parallax, rendered once per eye, scaled by the 3D slider | — |
 | **Frame timing** | fixed 60 Hz sim; ~30 fps render | fixed 60 Hz sim; 60 fps render | fixed 60 Hz sim; 60 fps render | fixed 60 Hz sim; 60 fps render |
 | **Sound** | DirectSound FIFO (hand-fed) | `soundPlaySample` (ARM7) | libctru `ndsp` | `sceAudio` SRC (worker thread) |
-| **Save** | battery SRAM | `regravity.sav` on SD via libfat | `regravity_defied.sav` on SD via stdio | `regravity_defied.sav` on Memory Stick |
+| **Save** | battery SRAM | `regravity_<mod>.sav` on SD via libfat | `regravity_defied_<mod>.sav` on SD via stdio | `regravity_defied_<mod>.sav` in the game folder |
 
 ---
 

@@ -8,14 +8,14 @@
 // Graphics Engine (GU) as a texture and draws it across the screen, filling the
 // LCD 1:1.
 //
-// Why the GU rather than poking VRAM directly: the engine is single-buffered —
-// platform_vsync() runs every frame just to pace, while present_frame() only runs
-// when something changed, so the displayed buffer must persistently hold the last
-// frame (see the main loop). A pure CPU-written framebuffer with no GE activity is
-// not reliably scanned out by emulators (PPSSPP shows it black), whereas a GU draw
-// is. So we keep the single-buffer model — the GU draw and display buffers are the
-// same VRAM buffer, and there is no page flip — but route the present through the
-// GE. The back buffer is uploaded as a GU_PSM_5551 texture: that format's bit
+// The display is double-buffered: present_frame() draws into the hidden VRAM
+// buffer and platform_vsync() (via gfx_psp_flip) swaps it in at the next VBlank.
+// It used to be single-buffered, with the GE blitting into the buffer being
+// scanned out; on a real PSP the blit doesn't always finish ahead of the beam, so
+// right after a fade part of the black frame stayed visible (black artifacts on
+// menu transitions that PPSSPP, which blits instantly, never showed). A frame with
+// no present doesn't flip, so an idle screen keeps showing its last frame.
+// The back buffer is uploaded as a GU_PSM_5551 texture: that format's bit
 // layout (R 0-4, G 5-9, B 10-14, A 15) matches the game's COLOR()/BGR555 exactly,
 // so no per-pixel conversion is needed; GU_TCC_RGB ignores the unused top bit.
 //
@@ -23,7 +23,8 @@
 // the blit is drawn in vertical slices (the standard PSP full-screen-texture idiom).
 
 #define BUF_W   512   // VRAM buffer line stride in px (480 rounded up to a pow2)
-#define VRAM0   0     // single shared draw/display buffer at EDRAM offset 0
+#define VRAM0   0     // the two display buffers, as EDRAM offsets (2 bytes/px)
+#define VRAM1   (BUF_W * SCREEN_HEIGHT * 2)
 #define SLICE   64    // blit the back buffer in 64px-wide textured strips
 
 // 2D textured-sprite vertex: 16-bit texture coords followed by 16-bit screen
@@ -49,6 +50,9 @@ static void gu_wait(void) {
     if (g_gu_pending) { sceGuSync(0, 0); g_gu_pending = 0; }
 }
 
+// A frame was drawn into the hidden buffer since the last flip.
+static int g_frame_ready;
+
 // Current fade level, 0 = normal .. 16 = black. Drawn as a translucent black
 // overlay after the framebuffer blit, mimicking the GBA BLDY / NDS master-
 // brightness hardware fades (the GE has no per-frame brightness register).
@@ -58,12 +62,11 @@ void gfx_psp_init(void) {
     sceGuInit();
     sceGuStart(GU_DIRECT, gu_list);
 
-    // Single-buffered: the draw buffer and the display buffer are the same VRAM
-    // buffer (offset 0), so a present is immediately on screen with no page flip —
-    // exactly the model the GBA/NDS/3DS backends use. Buffer pointers are
-    // EDRAM-relative offsets; the GU adds the VRAM base itself.
+    // Double-buffered: draw into one VRAM buffer while the other is displayed;
+    // sceGuSwapBuffers exchanges them. Buffer pointers are EDRAM-relative
+    // offsets; the GU adds the VRAM base itself.
     sceGuDrawBuffer(GU_PSM_5551, (void*)VRAM0, BUF_W);
-    sceGuDispBuffer(SCREEN_WIDTH, SCREEN_HEIGHT, (void*)VRAM0, BUF_W);
+    sceGuDispBuffer(SCREEN_WIDTH, SCREEN_HEIGHT, (void*)VRAM1, BUF_W);
 
     sceGuOffset(2048 - (SCREEN_WIDTH / 2), 2048 - (SCREEN_HEIGHT / 2));
     sceGuViewport(2048, 2048, SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -72,14 +75,34 @@ void gfx_psp_init(void) {
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDisable(GU_CULL_FACE);
 
-    // Clear the buffer to black once so nothing flashes before the first present.
+    // Clear the draw buffer to black so nothing flashes before the first present.
     sceGuClearColor(0);
     sceGuClear(GU_COLOR_BUFFER_BIT);
 
     sceGuFinish();
     sceGuSync(0, 0);
+
+    // Swap and clear the other buffer too, so both start black.
+    sceDisplayWaitVblankStart();
+    sceGuSwapBuffers();
+    sceGuStart(GU_DIRECT, gu_list);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuFinish();
+    sceGuSync(0, 0);
+
     sceDisplayWaitVblankStart();
     sceGuDisplay(GU_TRUE);
+}
+
+// Show the frame drawn by the last present: wait for the GE to finish it, then
+// swap it in (the display switches at the next VBlank). No-op when nothing was
+// presented, so the displayed buffer keeps the last frame. Called once per frame
+// by platform_vsync (before its VBlank wait) and by the fades.
+void gfx_psp_flip(void) {
+    if (!g_frame_ready) return;
+    gu_wait();
+    sceGuSwapBuffers();
+    g_frame_ready = 0;
 }
 
 void clear_screen(color_t color) {
@@ -137,24 +160,25 @@ void present_frame(void) {
 
     sceGuFinish();
     g_gu_pending = 1;   // runs in the background; see gu_wait
+    g_frame_ready = 1;  // shown by the next gfx_psp_flip
 }
 
 // Software brightness fades, mirroring the GBA BLDY darken / NDS master-brightness
 // transitions and the 3DS software fades. Each step re-presents g_backbuf with a
-// heavier black overlay and waits a VBlank, so the image dims to black (fade_out)
-// or rises from black (fade_in).
+// heavier black overlay and flips it in at the next VBlank, so the image dims to
+// black (fade_out) or rises from black (fade_in).
 #define FADE_STEP 3
 
 void fade_out(void) {
     for (int f = 0; f <= 16; f += FADE_STEP) {
-        g_fade = f; present_frame(); sceDisplayWaitVblankStart();
+        g_fade = f; present_frame(); gfx_psp_flip(); sceDisplayWaitVblankStart();
     }
-    g_fade = 16; present_frame();
+    g_fade = 16; present_frame(); gfx_psp_flip(); sceDisplayWaitVblankStart();
 }
 
 void fade_in(void) {
     for (int f = 16; f > 0; f -= FADE_STEP) {
-        g_fade = f; present_frame(); sceDisplayWaitVblankStart();
+        g_fade = f; present_frame(); gfx_psp_flip(); sceDisplayWaitVblankStart();
     }
-    g_fade = 0; present_frame(); sceDisplayWaitVblankStart();
+    g_fade = 0; present_frame(); gfx_psp_flip(); sceDisplayWaitVblankStart();
 }

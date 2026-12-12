@@ -167,10 +167,14 @@ void platform_init(void);
 uint16_t platform_keys(void);
 // Free-running ~CLOCK_HZ counter, 16-bit (wraps at 65536), for the game clock.
 uint16_t platform_timer(void);
-// Block until the next vertical blank; paces the render loop. On the 3DS this
-// also swaps the frame presented since the last call in, so main.c calls it
-// after the presents there (before them everywhere else).
+// Block until the next vertical blank; paces the render loop. On the
+// double-buffered targets (PRESENT_BEFORE_VSYNC: 3DS, PSP) it also swaps in the
+// frame presented since the last call, so main.c presents first and calls it
+// last; elsewhere it runs first and the present copies during the VBlank.
 void platform_vsync(void);
+#if defined(PLATFORM_3DS) || defined(PLATFORM_PSP)
+#define PRESENT_BEFORE_VSYNC 1
+#endif
 
 // --- Stereoscopic 3D (3DS only) --------------------------------------------
 // The 3DS top screen is autostereoscopic. The game is 2D, so depth is faked by

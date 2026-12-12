@@ -19,8 +19,10 @@ PSP_MODULE_INFO("ReGravityDefied", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
 // Implemented in graphics_psp.c: gfx_psp_init() brings up the Graphics Engine (GU)
-// and clears the screen black once, so nothing flashes before the first present.
+// and clears both display buffers black; gfx_psp_flip() swaps a freshly
+// presented frame in at the next VBlank.
 void gfx_psp_init(void);
+void gfx_psp_flip(void);
 
 // --- HOME / exit handling --------------------------------------------------
 // Standard PSP exit-callback boilerplate: the kernel signals the registered
@@ -108,5 +110,9 @@ uint16_t platform_timer(void) {
 }
 
 void platform_vsync(void) {
+    // Called at the END of the frame on the PSP (after the presents, see main.c):
+    // swap the frame drawn since the last call in, then wait for the VBlank that
+    // displays it.
+    gfx_psp_flip();
     sceDisplayWaitVblankStart();
 }

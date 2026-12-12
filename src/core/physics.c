@@ -128,10 +128,15 @@ static int isInputAcceleration, isInputBreak, isInputBack, isInputForward;
 
 // ---- level (track) collision model ----------------------------------------
 
+// How far (1x internal units: px << 13) the bike may drop below the lowest track
+// point before it counts as fallen off the map — 400 px, well past any jump.
+#define FALL_LIMIT (400 << 13)
+
 static int lvl_px[MAXP] FAST_BSS, lvl_py[MAXP] FAST_BSS;  // pointPositions (1x internal)
 static int lvl_count;
 static int lvl_nx[MAXP] FAST_BSS, lvl_ny[MAXP] FAST_BSS;  // field_121 segment normals (F16)
 static int lvl_startPosX, lvl_startPosY, lvl_finishPosX, lvl_finishPosY;
+static int lvl_min_y;                      // lowest track point (1x internal)
 static int startFlagPoint, finishFlagPoint;
 
 static int render_start_idx = -1, render_finish_idx = -1; // flag point indices
@@ -189,6 +194,10 @@ static void load_level(const uint8_t* data) {
             lvl_px[lvl_count] = cx; lvl_py[lvl_count] = cy; lvl_count++;
         }
     }
+
+    lvl_min_y = lvl_py[0];
+    for (int i = 1; i < lvl_count; i++)
+        if (lvl_py[i] < lvl_min_y) lvl_min_y = lvl_py[i];
 
     // method_96: segment normals + flag points
     for (int i = 0; i < lvl_count; i++) {
@@ -777,15 +786,26 @@ IWRAM_FN void update_physics(Bike* b, const uint8_t* track_data, uint16_t keys) 
     // f259 is now settled for this frame; precompute the gravity term once so
     // accumulate_forces avoids a 64-bit divF per node per substep.
     for (int i = 0; i < 6; i++) grav_term[i] = divF(field_8, nodes[i].f259);
-    step_solver(field_7);
+    int r = step_solver(field_7);
 
-    b->crash = field_36;
+    // Crash conditions, as in the reference updatePhysics/game loop: the rider's
+    // head hit the track (field_36), the solver couldn't resolve the pose (5),
+    // or the bike frame broke apart (field_35, reference status 3). Only the
+    // first was handled before, so a broken bike kept "riding" with every step
+    // burning the solver's whole iteration budget — the stuck wreck with a
+    // slow-running timer.
+    b->crash = field_36 || field_35 || r == 5;
     b->x = nodes[0].mc[index01].x >> 1;
     b->y = nodes[0].mc[index01].y >> 1;
     for (int i = 0; i < 6; i++) {
         b->nodes[i].x = nodes[i].mc[index01].x >> 1;
         b->nodes[i].y = nodes[i].mc[index01].y >> 1;
     }
+
+    // Fell off the map (some packs let you drop off the track's end before the
+    // start flag): nothing below can catch the bike, so the fall would never end.
+    // Count it as a crash once it is well below the lowest track point.
+    if (b->y < lvl_min_y - FALL_LIMIT) b->crash = 1;
 }
 
 // Fixed-point atan2 (F16 radians), standard atan2(y, x) semantics.
