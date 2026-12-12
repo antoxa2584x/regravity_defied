@@ -1,0 +1,24 @@
+[package]
+name = "regravity-builder"
+version = "1.1.0"
+edition = "2021"
+description = "Build ReGravity Defied ROMs for GBA / DS / 3DS / PSP from your own .mrg track pack, using Docker"
+publish = false
+
+[[bin]]
+name = "regravity-builder"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+
+[dependencies]
+eframe = "0.38.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+rfd = "0.18.0"
+
+[build-dependencies]
+winresource = "0.1.34"

@@ -260,6 +260,27 @@ screen, so you can ship a `classic` ROM, a `1000`-track ROM, or your own pack si
 and PSP, producing one `.nds` / `.3dsx` / game-folder `EBOOT.PBP` per mod under
 `release/<platform>/`.
 
+### 🧰 Build your own pack without a toolchain — `regravity-builder`
+
+`tools/builder` is a standalone app (Rust) with the game sources built in. Open it
+(double-click), drop a `.mrg` onto the window, pick platforms and a mod name, and press
+**Build**: it validates the pack, then builds every platform inside the official
+devkitPro / pspdev Docker images — no SDKs to install, only
+[Docker](https://www.docker.com/) (Docker Desktop, or Docker inside WSL on Windows).
+The same `.exe` also works from a terminal:
+
+```bash
+cargo build --release --manifest-path tools/builder/Cargo.toml   # → tools/builder/target/release/regravity-builder(.exe)
+
+regravity-builder mytracks.mrg                  # all platforms → ./ReGravity_Defied_mytracks_v<ver>/
+regravity-builder -t gba,psp -n Hills my.mrg    # pick platforms and the in-game mod name
+regravity-builder --batteryless my.mrg          # also *_batteryless.gba for reproduction carts
+regravity-builder --check my.mrg                # validate only
+```
+
+On Windows you can also drag a `.mrg` onto `regravity-builder.exe`. The first build
+downloads the toolchain images (a few GB); later builds take seconds.
+
 ---
 
 ## 🎯 GBA vs. DS vs. 3DS vs. PSP — what differs
